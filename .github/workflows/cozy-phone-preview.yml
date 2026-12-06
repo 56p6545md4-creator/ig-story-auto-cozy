@@ -1,0 +1,73 @@
+name: COZY phone preview (no posting)
+run-name: COZY phone preview ${{ inputs.request_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      date:
+        description: 'Preview date (YYYY-MM-DD, Japan time)'
+        required: true
+        type: string
+      request_id:
+        description: 'Lowercase request UUID'
+        required: true
+        type: string
+      source_sha:
+        description: 'Current main commit captured by the phone app'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Validate date, request and source
+        env:
+          PREVIEW_DATE: ${{ inputs.date }}
+          PREVIEW_REQUEST_ID: ${{ inputs.request_id }}
+          PREVIEW_SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          node --input-type=module <<'JS'
+          const { PREVIEW_DATE: day, PREVIEW_REQUEST_ID: id, PREVIEW_SOURCE_SHA: source, GITHUB_SHA: head, GITHUB_REF: ref } = process.env;
+          const parsed = new Date(day + 'T00:00:00Z');
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== day) {
+            throw new Error('日付は実在する YYYY-MM-DD で入力してください。');
+          }
+          if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(id)) {
+            throw new Error('Invalid preview request id');
+          }
+          if (ref !== 'refs/heads/main' || !/^[a-f0-9]{40}$/.test(source) || source !== head) {
+            throw new Error('The requested settings are stale. Refresh and run the preview again on main.');
+          }
+          JS
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install production rendering dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Build preview artifact only
+        env:
+          PREVIEW_DATE: ${{ inputs.date }}
+          PREVIEW_REQUEST_ID: ${{ inputs.request_id }}
+          PREVIEW_SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          node scripts/cozy-phone-preview.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cozy-phone-preview
+          path: ${{ runner.temp }}/cozy-phone-preview/
+          if-no-files-found: error
+          retention-days: 2

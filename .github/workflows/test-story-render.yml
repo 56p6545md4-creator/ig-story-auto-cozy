@@ -6,6 +6,8 @@ on:
       - '.github/workflows/test-story-render.yml'
       - '.github/workflows/daily-story.yml'
       - 'src/render.mjs'
+      - 'src/background-selection.mjs'
+      - 'tests/background-selection.test.mjs'
       - 'src/video.mjs'
       - 'package.json'
       - 'package-lock.json'
@@ -25,6 +27,9 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+
+      - name: Test date-specific background selection
+        run: node --test tests/background-selection.test.mjs
 
       - name: Install video tools and browser dependencies
         run: |

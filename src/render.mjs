@@ -10,37 +10,35 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { chromium } from 'playwright';
 import { getStatus } from './status.mjs';
+import { chooseBackground, IMAGE_EXTENSIONS } from './background-selection.mjs';
 import { VIDEO_EXT, composeVideo } from './video.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 
-const IMG_EXT = ['.jpg', '.jpeg', '.png', '.webp'];
 const HEIC_EXT = ['.heic', '.heif'];               // iPhone写真。内部でJPEGに変換して使う
 // Video publication is enabled separately after approval; preview opts in.
-const ALL_EXT = [...IMG_EXT, ...HEIC_EXT, ...(process.env.ENABLE_VIDEO === '1' ? VIDEO_EXT : [])];
+const ALL_EXT = [...IMAGE_EXTENSIONS, ...(process.env.ENABLE_VIDEO === '1' ? VIDEO_EXT : [])];
 
-// backgrounds/ から日替わりで1枚選ぶ。
-// 経過日数ベースの巡回：連続する日は必ず次の1枚へ進み、全部使い切ってから最初に戻る（抜け・重複なし）。同じ日は同じ画像。
-async function pickBackground(dateStr) {
+// 指定日だけの画像を優先。使えないときは従来の日替わり順に戻る。
+async function pickBackground(dateStr, requested) {
   const dir = path.join(ROOT, 'backgrounds');
-  if (!existsSync(dir)) return null;
+  if (!existsSync(dir)) return { path: null, source: 'none' };
 
-  const all = await readdir(dir);
-  const files = all.filter((f) => ALL_EXT.includes(path.extname(f).toLowerCase())).sort();
-
-  if (files.length === 0) {
-    const others = all.filter((f) => !f.startsWith('.') && !f.endsWith('.txt'));
+  const entries = await readdir(dir, { withFileTypes: true });
+  const files = entries.filter((entry) => entry.isFile()).map((entry) => entry.name);
+  const choice = chooseBackground(files, dateStr, requested, { rotationExtensions: ALL_EXT });
+  if (requested != null && choice.source !== 'override') {
+    console.warn('[bg] 指定画像が使えないため、通常のローテーションに戻します。');
+  }
+  if (!choice.file) {
+    const others = files.filter((f) => !f.startsWith('.') && !f.endsWith('.txt'));
     if (others.length) {
       console.warn(`[bg] 対応外の形式のみ: ${others.join(', ')}  → .jpg / .png / .webp / .heic / .mp4 / .mov に対応`);
     }
-    return null;
+    return { path: null, source: 'none' };
   }
-
-  // 1970-01-01 からの経過日数。連続する日は +1 されるので、名前順に1枚ずつ巡回する。
-  const dayIndex = Math.floor(Date.parse(`${dateStr}T00:00:00Z`) / 86400000);
-  const file = files[((dayIndex % files.length) + files.length) % files.length];
-  return path.join(dir, file);
+  return { path: path.join(dir, choice.file), source: choice.source };
 }
 
 // ブラウザで読める画像ファイルのパスを返す。HEICはJPEGに変換して out/ に書き出す。
@@ -127,6 +125,24 @@ async function fetchSheetOverrides(url) {
   return out;
 }
 
+// Preview-only opt-in. Daily posting has no metadata output unless requested.
+async function writePreviewMetadata(status, schedule, message, background) {
+  const destination = process.env.PREVIEW_METADATA_PATH;
+  if (!destination) return;
+  const result = {
+    date: status.date,
+    state: status.isOpen ? 'open' : status.temporaryClosure ? 'temporary-closure' : 'regular-closed',
+    hours: status.hours ? { open: status.hours.open, close: status.hours.close } : null,
+    hoursSuffix: schedule.hoursSuffix || '',
+    comment: message,
+    note: status.note || '',
+    background: background?.path ? path.basename(background.path) : null,
+    backgroundSource: background?.source || 'none',
+    nextOpen: status.nextOpen ?? null,
+  };
+  await writeFile(destination, `${JSON.stringify(result)}\n`, 'utf8');
+}
+
 async function main() {
   const arg = process.argv[2]; // 任意: YYYY-MM-DD
   const baseDate = arg ? new Date(`${arg}T12:00:00+09:00`) : new Date();
@@ -160,11 +176,13 @@ async function main() {
     const skipPath = path.join(outDir, arg ? `story-${s.date}.png` : 'story.png');
     await rm(skipPath, { force: true }).catch(() => {});
     console.log(`[skip] ${s.date}(${s.weekdayJa}) は定休日のため投稿しません`);
+    await writePreviewMetadata(s, schedule, message, null);
     return null;
   }
 
   // 背景画像を用意して file:// URL にする
-  const bgSrc = await pickBackground(s.date);
+  const background = await pickBackground(s.date, schedule.backgroundsByDate?.[s.date]);
+  const bgSrc = background.path;
   const isVideo = !!bgSrc && VIDEO_EXT.includes(path.extname(bgSrc).toLowerCase());
   let bodyStyle = '';
   if (bgSrc && !isVideo) {
@@ -261,6 +279,7 @@ async function main() {
   if (!s.isOpen && s.nextOpen) {
     console.log(`         next open: ${s.nextOpen.dateLabel}(${s.nextOpen.weekdayJa}) ${s.nextOpen.hours.open}-${s.nextOpen.hours.close}`);
   }
+  await writePreviewMetadata(s, schedule, message, background);
   return outPath;
 }
 
