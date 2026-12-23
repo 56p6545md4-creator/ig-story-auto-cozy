@@ -80,7 +80,7 @@ jobs:
 
       - name: Install deps
         if: steps.guard.outputs.skip != 'yes'
-          run: |
+        run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg
           command -v ffmpeg
@@ -124,7 +124,7 @@ jobs:
           git config user.name  "story-bot"
           git config user.email "story-bot@users.noreply.github.com"
           if git ls-remote --exit-code --heads origin published; then
-          git fetch origin published
+            git fetch origin published
             git checkout -b published origin/published
           else
             git checkout -b published
@@ -184,7 +184,8 @@ jobs:
             const title = 'Instagram daily story: action required';
             const fs = require('fs');
             let detail = '';
-            const failure = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + '/cozy-post-failure.json', 'utf8'));
+            try {
+              const failure = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + '/cozy-post-failure.json', 'utf8'));
               detail += '\n\n失敗段階: ' + failure.stage
                 + (failure.code ? ' / コード: ' + failure.code : '')
                 + (failure.subcode ? ' / サブコード: ' + failure.subcode : '')
@@ -197,4 +198,5 @@ jobs:
             const body = `投稿処理が失敗しました。実行ログ: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}\nInstagramとpublishedのpending_post.txtを確認してください。結果不明のまま記録を消して再実行しないでください。${detail}`;
             const {data: issues} = await github.rest.issues.listForRepo({...context.repo, state: 'open', creator: 'github-actions[bot]', per_page: 100});
             const existing = issues.find(i => i.title === title && !i.pull_request);
-            const else await github.rest.issues.create({...context.repo, title, body});
+            if (existing) await github.rest.issues.createComment({...context.repo, issue_number: existing.number, body});
+            else await github.rest.issues.create({...context.repo, title, body});
