@@ -9,9 +9,9 @@ function api(states, publish = {id: 'story'}) {
     calls.push(path);
     if (path.endsWith('/media_publish')) {
       if (publish instanceof Error) throw publish;
-      return {ok: true, json: async () => publish};
+      return {ok: true, text: async () => JSON.stringify(publish)};
     }
-    return {ok: true, json: async () => path.endsWith('/media') ? {id: 'container'} : {status_code: states.shift()}};
+    return {ok: true, text: async () => JSON.stringify(path.endsWith('/media') ? {id: 'container'} : {status_code: states.shift()})};
   }};
 }
 test('claim is durable before publish; image and video work', async () => {
@@ -49,4 +49,28 @@ test('missing publication confirmation fails', async () => {
 });
 test('invalid input never contacts Instagram', async () => {
   await assert.rejects(postStory({...base, imageUrl: 'http://example.com/image', fetchImpl: () => assert.fail()}), /HTTPS/);
+});
+
+test('API error detail is logged with secrets masked', async () => {
+  const fetchImpl = async () => ({ok: false, status: 400, text: async () => JSON.stringify({error: {
+    code: 9007, error_subcode: 2207027, message: 'Media download failed access_token=dummy',
+    error_user_title: 'Download failed', error_user_msg: 'Try again', fbtrace_id: 'AbC123'}})});
+  await assert.rejects(postStory({...base, fetchImpl, containerAttempts: 1}),
+    /HTTP 400, code 9007, message: Media download failed access_token=\[masked\]; subcode: 2207027; user_title: Download failed; user_msg: Try again; fbtrace_id: AbC123/);
+});
+test('container creation retries transient failure, then publishes once', async () => {
+  let mediaCalls = 0, publishCalls = 0;
+  const fetchImpl = async (url) => {
+    const path = new URL(url).pathname;
+    if (path.endsWith('/media_publish')) { publishCalls++; return {ok: true, text: async () => JSON.stringify({id: 'story'})}; }
+    if (path.endsWith('/media')) {
+      mediaCalls++;
+      if (mediaCalls < 3) return {ok: false, status: 400, text: async () => JSON.stringify({error: {code: 9007, message: 'not ready'}})};
+      return {ok: true, text: async () => JSON.stringify({id: 'container'})};
+    }
+    return {ok: true, text: async () => JSON.stringify({status_code: 'FINISHED'})};
+  };
+  assert.equal((await postStory({...base, fetchImpl})).id, 'story');
+  assert.equal(mediaCalls, 3);
+  assert.equal(publishCalls, 1);
 });
